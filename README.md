@@ -147,6 +147,8 @@ A pin wins over classification, which is what letting a human decide means. A pi
 
 `/create-verification-skill` and `/create-formal-verification-skill` generate project-local skills, so agents can prove a change works instead of asserting it. `/create-verification-skill` writes `.dsh/skills/verify-<app>/`, which Harness scans. `/create-formal-verification-skill` writes a project-local skill and does not name a directory. A project skill of the same name outranks ds-pstack's own.
 
+Use `/statechart` to draw the shortest path to each rule violation in a TLA+ model. For a Lean 4 theorem, it draws lemma dependencies and, for tactic proofs, a proof tree. The report flags unproven gaps, failing steps, native computation, and custom axioms. See the [statechart skill](skills/statechart/SKILL.md).
+
 ## What did not port
 
 Cursor-only machinery: Automations, the Bugbot feed, cloud agents, and `-fast` speed selection. Where a playbook step needs one, the skill says so in one line and continues. The full mapping is in [docs/harness/deepseek-harness.md](docs/harness/deepseek-harness.md).
