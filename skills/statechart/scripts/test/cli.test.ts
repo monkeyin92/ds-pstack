@@ -147,7 +147,7 @@ const linkedLauncher = () => {
   const [first, second] = [path.join(links, "a"), path.join(links, "b")];
   fs.mkdirSync(first);
   fs.mkdirSync(second);
-  fs.symlinkSync(path.relative(second, launcher), path.join(second, "statechart"));
+  fs.symlinkSync(path.relative(fs.realpathSync(second), launcher), path.join(second, "statechart"));
   fs.symlinkSync(path.join(second, "statechart"), path.join(first, "statechart"));
   return path.join(first, "statechart");
 };
@@ -349,14 +349,14 @@ function gridCase(n: number) {
   return dir;
 }
 
-function sleepyJava(fakes: string) {
+function sleepyJava(fakes: string, pidField: "pid" | "ppid" = "pid") {
   const java = path.join(fakes, "java.mjs");
-  const pidFile = path.join(fakes, "java.pid");
+  const pidFile = path.join(fakes, pidField);
   fs.writeFileSync(
     java,
     `#!/usr/bin/env node\nimport fs from "node:fs";\n` +
       `process.on("SIGTERM", () => {});\n` +
-      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.${pidField}));\n` +
       `setTimeout(() => {}, 60_000);\n`,
     { mode: 0o755 },
   );
@@ -422,14 +422,13 @@ test(
   async () => {
     const fakes = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-fakes-"));
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-parent-"));
-    const { java, pidFile } = sleepyJava(fakes);
+    const { java, pidFile } = sleepyJava(fakes, "ppid");
     const child = startCommand(path.join(corpus, "DieHard"), parent, { java });
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk));
     const closed = once(child, "close");
     while (!fs.existsSync(pidFile) || !read(pidFile)) await sleep(20);
-    const ps = spawnSync("ps", ["-o", "ppid=", "-p", read(pidFile)], { encoding: "utf8" });
-    process.kill(Number(ps.stdout), "SIGKILL");
+    process.kill(Number(read(pidFile)), "SIGKILL");
     const [status] = await closed;
     assert.equal(stderr, "SIGKILL killed the check, so the command wrote nothing.\n");
     assert.equal(status, 2);
@@ -457,8 +456,8 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
   test(
     `${signal} while the view draws the chart stops the command, and it writes nothing`,
     { timeout: 60_000 },
-    () =>
-      signalWhile(signal, (fakes) => {
+    async () => {
+      await signalWhile(signal, (fakes) => {
         const drawing = path.join(fakes, "drawing");
         const dir = copyCase("Login", (d) =>
           fs.writeFileSync(
@@ -474,14 +473,15 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
           ),
         );
         return { dir, reached: () => fs.existsSync(drawing) };
-      }),
+      });
+    },
   );
 
   test(
     `${signal} while the command writes its files stops it, and it writes nothing`,
     { timeout: 60_000 },
-    () =>
-      signalWhile(signal, () => ({
+    async () => {
+      await signalWhile(signal, () => ({
         dir: gridCase(150),
         reached: (parent) => {
           for (const f of fs.readdirSync(parent, { recursive: true, encoding: "utf8" }))
@@ -492,7 +492,8 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
               return true;
           return false;
         },
-      })),
+      }));
+    },
   );
 }
 
@@ -515,14 +516,19 @@ fs.open(dot, "w", (error, fd) => {
       `#!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 const args = process.argv.slice(2);
-const dot = args[args.indexOf("-dump") + 2] + ".dot";
+const dump = args.indexOf("-dump");
+if (dump === -1) process.exit(0);
+const dot = args[dump + 2] + ".dot";
 spawnSync("mkfifo", [dot]);
-const command = spawnSync("ps", ["-o", "ppid=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout.trim();
-spawn(process.execPath, ["-e", ${JSON.stringify(sendWhileRead)}, dot, command, ${JSON.stringify(signal)}, ${JSON.stringify(path.join(corpus, "Login", "graph.dot"))}], { detached: true, stdio: "ignore" }).unref();
+spawn(process.execPath, ["-e", ${JSON.stringify(sendWhileRead)}, dot, process.env.STATECHART_TEST_CLI_PID, ${JSON.stringify(signal)}, ${JSON.stringify(path.join(corpus, "Login", "graph.dot"))}], { detached: true, stdio: "ignore" }).unref();
 `,
       { mode: 0o755 },
     );
-    const r = run(path.join(corpus, "Login"), { java, env: { TMPDIR: tmpdir } });
+    const command = [
+      "sh", "-c", 'export STATECHART_TEST_CLI_PID=$$; exec "$@"', "sh",
+      process.execPath, path.join(here, "../statechart.ts"),
+    ];
+    const r = run(path.join(corpus, "Login"), { java, command, env: { TMPDIR: tmpdir } });
     assert.equal(r.stderr, `${signal} stopped the check, so the command wrote nothing.\n`);
     assert.equal(r.status, 128 + os.constants.signals[signal]);
     assert.deepEqual(fs.readdirSync(tmpdir), []);
